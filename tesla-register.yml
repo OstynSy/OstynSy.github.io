@@ -1,0 +1,52 @@
+name: Tesla Partner Registration
+
+on:
+  workflow_dispatch:
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Register with Tesla Fleet API
+        env:
+          CLIENT_ID: "7ac2cd11-4dd6-42c2-96df-93d71800f431"
+          CLIENT_SECRET: ${{ secrets.TESLA_CLIENT_SECRET }}
+          AUDIENCE: "https://fleet-api.prd.na.vn.cloud.tesla.com"
+        run: |
+          set -u
+          if [ -z "$CLIENT_SECRET" ]; then
+            echo "TESLA_CLIENT_SECRET repo secret is not set. Add it in Settings > Secrets and variables > Actions, then run again."
+            exit 1
+          fi
+          token_response=$(curl -s -w "\n%{http_code}" -X POST "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "grant_type=client_credentials" \
+            --data-urlencode "client_id=$CLIENT_ID" \
+            --data-urlencode "client_secret=$CLIENT_SECRET" \
+            --data-urlencode "audience=$AUDIENCE" \
+            --data-urlencode "scope=openid vehicle_device_data vehicle_cmds vehicle_charging_cmds")
+          token_status=$(echo "$token_response" | tail -n 1)
+          token_body=$(echo "$token_response" | sed '$d')
+          echo "1. Partner token: HTTP $token_status"
+          if [ "$token_status" != "200" ]; then
+            echo "$token_body"
+            exit 1
+          fi
+          token=$(echo "$token_body" | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+          reg_status=$(curl -s -o /tmp/reg.json -w "%{http_code}" -X POST "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/partner_accounts" \
+            -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" \
+            -d '{"domain": "ostynsy.github.io"}')
+          echo "2. Register partner account: HTTP $reg_status"
+          cat /tmp/reg.json; echo
+          pk_status=$(curl -s -o /tmp/pk.json -w "%{http_code}" "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/partner_accounts/public_key?domain=ostynsy.github.io" \
+            -H "Authorization: Bearer $token")
+          echo "3. Public key check: HTTP $pk_status"
+          cat /tmp/pk.json; echo
+          echo "Hosted public key for comparison:"
+          curl -s "https://ostynsy.github.io/.well-known/appspecific/com.tesla.3p.public-key.pem"
+          if [ "$reg_status" = "200" ] || [ "$reg_status" = "201" ]; then
+            echo "RESULT: registered"
+          else
+            echo "RESULT: registration did not return success - see step 2 above"
+          fi
