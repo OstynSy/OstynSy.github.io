@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tesla Partner Registration</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; line-height: 1.45; color: #1c2733; background: #f4f7fa; }
+  .card { background: #fff; border-radius: 16px; padding: 20px; max-width: 520px; margin: 0 auto; box-shadow: 0 2px 10px rgba(20,40,60,.08); }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { margin: 8px 0; font-size: 15px; }
+  label { display: block; font-weight: 600; margin-top: 16px; font-size: 14px; }
+  input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; border: 1px solid #b9c6d2; border-radius: 10px; margin-top: 6px; }
+  button { width: 100%; margin-top: 18px; padding: 14px; font-size: 16px; font-weight: 600; border: 0; border-radius: 10px; background: #2f6fb2; color: #fff; }
+  button:disabled { opacity: .55; }
+  #out { white-space: pre-wrap; background: #eef3f7; border-radius: 10px; padding: 12px; margin-top: 16px; font-size: 14px; min-height: 20px; }
+  .small { font-size: 13px; color: #54687c; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Tesla Partner Registration</h1>
+  <p>One-time step to register your Tesla Fleet API app in the North America region.</p>
+  <p class="small">Your client secret stays in this browser. It is sent only to Tesla's own auth endpoint (fleet-auth.prd.vn.cloud.tesla.com, with auth.tesla.com as a fallback). It is never sent to GitHub or stored anywhere.</p>
+
+  <label for="cid">Client ID</label>
+  <input id="cid" value="7ac2cd11-4dd6-42c2-96df-93d71800f431" readonly>
+
+  <label for="secret">Client Secret</label>
+  <input id="secret" type="password" autocomplete="off" placeholder="Paste from developer.tesla.com, Credentials tab">
+
+  <button id="go">Register</button>
+  <div id="out">Waiting to start.</div>
+</div>
+
+<script>
+const API = "https://fleet-api.prd.na.vn.cloud.tesla.com";
+const DOMAIN = "ostynsy.github.io";
+const out = document.getElementById("out");
+const btn = document.getElementById("go");
+function log(msg) { out.textContent += "\n" + msg; }
+
+async function getToken(secret) {
+  const hosts = ["https://fleet-auth.prd.vn.cloud.tesla.com", "https://auth.tesla.com"];
+  let lastErr = "";
+  for (const host of hosts) {
+    try {
+      const body = new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: document.getElementById("cid").value.trim(),
+        client_secret: secret,
+        audience: API,
+        scope: "openid vehicle_device_data vehicle_cmds vehicle_charging_cmds"
+      });
+      const r = await fetch(host + "/oauth2/v3/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body
+      });
+      const text = await r.text();
+      log("1. Partner token via " + host.replace("https://", "") + ": HTTP " + r.status);
+      if (r.ok) {
+        const j = JSON.parse(text);
+        if (j.access_token) return j.access_token;
+      } else {
+        lastErr = text.slice(0, 300);
+        log("   Tesla said: " + lastErr);
+      }
+    } catch (e) {
+      log("1. Partner token via " + host.replace("https://", "") + ": network/CORS error (" + e.message + ")");
+    }
+  }
+  return null;
+}
+
+btn.addEventListener("click", async () => {
+  const secretEl = document.getElementById("secret");
+  const secret = secretEl.value.trim();
+  if (!secret) { out.textContent = "Paste the client secret first."; return; }
+  btn.disabled = true;
+  out.textContent = "Starting...";
+  try {
+    const token = await getToken(secret);
+    secretEl.value = "";
+    if (!token) { log("Stopped: no partner token. Check the secret is the full, current one and try again."); btn.disabled = false; return; }
+    log("   Partner token received (not shown).");
+
+    const reg = await fetch(API + "/api/1/partner_accounts", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: DOMAIN })
+    });
+    const regText = await reg.text();
+    log("2. Register partner account: HTTP " + reg.status + (reg.ok ? "" : " - " + regText.slice(0, 300)));
+
+    const pk = await fetch(API + "/api/1/partner_accounts/public_key?domain=" + encodeURIComponent(DOMAIN), {
+      headers: { "Authorization": "Bearer " + token }
+    });
+    const pkText = await pk.text();
+    log("3. Public key check: HTTP " + pk.status);
+    if (pk.ok) {
+      let returned = "";
+      try {
+        const j = JSON.parse(pkText);
+        returned = ((j.response && j.response.public_key) || j.public_key || "").replace(/\s+/g, "");
+      } catch (e) {}
+      const hostedText = await (await fetch("/.well-known/appspecific/com.tesla.3p.public-key.pem")).text();
+      const hosted = hostedText.replace(/\s+/g, "");
+      if (returned && hosted && (returned === hosted || hosted.includes(returned) || returned.includes(hosted.replace("-----BEGINPUBLICKEY-----", "").replace("-----ENDPUBLICKEY-----", "")))) {
+        log("   Public key matches the hosted key.");
+      } else if (returned) {
+        log("   Public key was returned. Match could not be confirmed automatically - tell Muse this status line.");
+      }
+      log("\nDone. Registration succeeded. Tell Muse: registered.");
+    } else {
+      log("   Check failed: " + pkText.slice(0, 300));
+      log("\nTell Muse the three HTTP numbers above.");
+    }
+  } catch (e) {
+    log("Error: " + e.message);
+    log("Tell Muse this error and the steps shown.");
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
